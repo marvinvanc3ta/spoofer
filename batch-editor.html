@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🗄</text></svg>" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Batch Image Editor</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet"/>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js">
+// ── CROP ─────────────────────────────────────────────────────────────────────
+var cropState = {
+  imgIdx: 0,
+  dragging: false,
+  startX: 0, startY: 0,
+  endX: 0, endY: 0,
+  scaleX: 1, scaleY: 1,
+  active: false
+};
+
+function openCropSection() {
+  if(!images.length) return;
+  document.getElementById('crop-section').style.display = 'block';
+  populateCropSelect();
+  loadCropImage(0);
+}
+
+function populateCropSelect() {
+  var sel = document.getElementById('crop-img-select');
+  sel.innerHTML = '';
+  images.forEach(function(img, i) {
+    var opt = document.createElement('option');
+    opt.value = i;
+    opt.textContent = img.name;
+    sel.appendChild(opt);
+  });
+  sel.onchange = function() { loadCropImage(parseInt(this.value)); };
+}
+
+function loadCropImage(idx) {
+  cropState.imgIdx = idx;
+  cropState.active = false;
+  cropState.dragging = false;
+  document.getElementById('apply-crop-btn').disabled = true;
+  document.getElementById('crop-info').textContent = 'No selection';
+
+  var imgObj = images[idx];
+  var srcCanvas = document.createElement('canvas');
+  drawToCanvas(imgObj, srcCanvas);
+
+  var previewCanvas = document.getElementById('crop-canvas');
+  var overlay = document.getElementById('crop-overlay');
+  var wrap = document.getElementById('crop-preview-wrap');
+
+  var maxW = wrap.clientWidth || 700;
+  var maxH = 400;
+  var scale = Math.min(maxW / srcCanvas.width, maxH / srcCanvas.height, 1);
+  var pw = Math.round(srcCanvas.width * scale);
+  var ph = Math.round(srcCanvas.height * scale);
+
+  previewCanvas.width = pw; previewCanvas.height = ph;
+  overlay.width = pw; overlay.height = ph;
+  overlay.style.width = pw+'px'; overlay.style.height = ph+'px';
+
+  cropState.scaleX = srcCanvas.width / pw;
+  cropState.scaleY = srcCanvas.height / ph;
+
+  var ctx = previewCanvas.getContext('2d');
+  ctx.drawImage(srcCanvas, 0, 0, pw, ph);
+
+  // remove old listeners by replacing overlay
+  var newOverlay = overlay.cloneNode(true);
+  overlay.parentNode.replaceChild(newOverlay, overlay);
+  var ov = document.getElementById('crop-overlay');
+  ov.width = pw; ov.height = ph;
+  ov.style.width = pw+'px'; ov.style.height = ph+'px';
+
+  ov.addEventListener('mousedown', cropStart);
+  ov.addEventListener('mousemove', cropMove);
+  ov.addEventListener('mouseup', cropEnd);
+  ov.addEventListener('mouseleave', cropEnd);
+  // touch
+  ov.addEventListener('touchstart', function(e){e.preventDefault();var t=e.touches[0];cropStart({offsetX:t.clientX-ov.getBoundingClientRect().left,offsetY:t.clientY-ov.getBoundingClientRect().top});});
+  ov.addEventListener('touchmove', function(e){e.preventDefault();var t=e.touches[0];cropMove({offsetX:t.clientX-ov.getBoundingClientRect().left,offsetY:t.clientY-ov.getBoundingClientRect().top});});
+  ov.addEventListener('touchend', cropEnd);
+}
+
+function cropStart(e) {
+  cropState.dragging = true;
+  cropState.startX = e.offsetX; cropState.startY = e.offsetY;
+  cropState.endX = e.offsetX; cropState.endY = e.offsetY;
+}
+
+function cropMove(e) {
+  if(!cropState.dragging) return;
+  cropState.endX = e.offsetX; cropState.endY = e.offsetY;
+  drawCropOverlay();
+}
+
+function cropEnd(e) {
+  if(!cropState.dragging) return;
+  cropState.dragging = false;
+  if(e && e.offsetX !== undefined){ cropState.endX = e.offsetX; cropState.endY = e.offsetY; }
+  var w = Math.abs(cropState.endX - cropState.startX);
+  var h = Math.abs(cropState.endY - cropState.startY);
+  if(w > 5 && h > 5) {
+    cropState.active = true;
+    document.getElementById('apply-crop-btn').disabled = false;
+    var rx = Math.round(Math.min(cropState.startX, cropState.endX) * cropState.scaleX);
+    var ry = Math.round(Math.min(cropState.startY, cropState.endY) * cropState.scaleY);
+    var rw = Math.round(w * cropState.scaleX);
+    var rh = Math.round(h * cropState.scaleY);
+    document.getElementById('crop-info').textContent = rx+'px, '+ry+'px  '+rw+'×'+rh;
+  }
+  drawCropOverlay();
+}
+
+function drawCropOverlay() {
+  var ov = document.getElementById('crop-overlay');
+  var ctx = ov.getContext('2d');
+  ctx.clearRect(0, 0, ov.width, ov.height);
+  var x = Math.min(cropState.startX, cropState.endX);
+  var y = Math.min(cropState.startY, cropState.endY);
+  var w = Math.abs(cropState.endX - cropState.startX);
+  var h = Math.abs(cropState.endY - cropState.startY);
+  // darken outside
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillRect(0, 0, ov.width, ov.height);
+  ctx.clearRect(x, y, w, h);
+  // border
+  ctx.strokeStyle = '#24BCD4';
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([4, 3]);
+  ctx.strokeRect(x, y, w, h);
+  // corners
+  ctx.setLineDash([]);
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 2;
+  var cs = 8;
+  [[x,y],[x+w,y],[x,y+h],[x+w,y+h]].forEach(function(pt){
+    ctx.beginPath(); ctx.arc(pt[0],pt[1],3,0,Math.PI*2); ctx.stroke();
+  });
+}
+
+function clearCropSelection() {
+  cropState.active = false;
+  cropState.dragging = false;
+  document.getElementById('apply-crop-btn').disabled = true;
+  document.getElementById('crop-info').textContent = 'No selection';
+  var ov = document.getElementById('crop-overlay');
+  var ctx = ov.getContext('2d');
+  ctx.clearRect(0, 0, ov.width, ov.height);
+}
+
+function applyCrop() {
+  if(!cropState.active) return;
+  var imgObj = images[cropState.imgIdx];
+  var srcCanvas = document.createElement('canvas');
+  drawToCanvas(imgObj, srcCanvas);
+
+  var x = Math.round(Math.min(cropState.startX, cropState.endX) * cropState.scaleX);
+  var y = Math.round(Math.min(cropState.startY, cropState.endY) * cropState.scaleY);
+  var w = Math.round(Math.abs(cropState.endX - cropState.startX) * cropState.scaleX);
+  var h = Math.round(Math.abs(cropState.endY - cropState.startY) * cropState.scaleY);
+
+  // clamp
+  x = Math.max(0, x); y = Math.max(0, y);
+  w = Math.min(w, srcCanvas.width - x);
+  h = Math.min(h, srcCanvas.height - y);
+
+  var cropped = document.createElement('canvas');
+  cropped.width = w; cropped.height = h;
+  var ctx = cropped.getContext('2d');
+  ctx.drawImage(srcCanvas, x, y, w, h, 0, 0, w, h);
+
+  // replace original image with cropped version
+  var newImg = new Image();
+  newImg.onload = function() {
+    images[cropState.imgIdx].img = newImg;
+    clearCropSelection();
+    loadCropImage(cropState.imgIdx);
+    renderPreviews();
+  };
+  newImg.src = cropped.toDataURL('image/png');
+}
+</script>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}
+:root{
+  --bg:#080b0f;--s1:#0f1318;--s2:#141922;--b1:#1e2530;--b2:#252d38;
+  --text:#cdd9e5;--muted:#5a6472;--cyan:#24BCD4;--green:#3fb950;--red:#f85149;
+}
+body{font-family:'IBM Plex Sans',sans-serif;background:var(--bg);color:var(--text);min-height:100vh;padding:2rem 1rem;}
+.container{max-width:1100px;margin:0 auto;}
+.header{text-align:center;margin-bottom:2rem;}
+.header h1{font-family:'IBM Plex Mono',monospace;font-size:20px;color:var(--cyan);letter-spacing:.1em;margin-bottom:6px;}
+.header p{font-size:13px;color:var(--muted);}
+.dropzone{border:2px dashed var(--b2);border-radius:14px;padding:3rem;text-align:center;cursor:pointer;transition:all .2s;margin-bottom:1.5rem;background:var(--s1);}
+.dropzone:hover,.dropzone.drag{border-color:var(--cyan);background:rgba(36,188,212,.04);}
+.dropzone-icon{font-size:36px;margin-bottom:12px;opacity:.4;}
+.dropzone p{font-size:14px;color:var(--muted);}
+.dropzone strong{color:var(--cyan);}
+#file-input{display:none;}
+.controls{background:var(--s1);border:1px solid var(--b1);border-radius:12px;padding:1.25rem 1.5rem;margin-bottom:1.5rem;}
+.controls-title{font-size:11px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin-bottom:1rem;}
+.ctrl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:1rem;}
+.ctrl-group label{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-bottom:6px;}
+.ctrl-group label span{font-family:'IBM Plex Mono',monospace;color:var(--cyan);}
+input[type="range"]{width:100%;-webkit-appearance:none;height:4px;border-radius:4px;background:var(--b2);outline:none;cursor:pointer;}
+input[type="range"]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:var(--cyan);border:2px solid var(--bg);cursor:pointer;}
+.flip-row{display:flex;gap:10px;margin-top:.5rem;}
+.flip-btn{flex:1;padding:8px;border-radius:8px;border:1px solid var(--b2);background:var(--s2);color:var(--muted);font-size:12px;font-weight:500;cursor:pointer;font-family:'IBM Plex Sans',sans-serif;transition:all .15s;}
+.flip-btn:hover{border-color:var(--cyan);color:var(--cyan);}
+.flip-btn.active{background:rgba(36,188,212,.12);border-color:var(--cyan);color:var(--cyan);}
+.reset-btn{padding:7px 14px;border-radius:8px;border:1px solid var(--b2);background:transparent;color:var(--muted);font-size:11px;cursor:pointer;font-family:'IBM Plex Sans',sans-serif;transition:all .15s;margin-top:1rem;}
+.reset-btn:hover{background:var(--s2);color:var(--text);}
+.actions{display:flex;gap:10px;margin-bottom:1.5rem;flex-wrap:wrap;align-items:center;}
+.action-btn{padding:10px 20px;border-radius:8px;border:none;font-size:13px;font-weight:600;cursor:pointer;font-family:'IBM Plex Sans',sans-serif;transition:all .2s;}
+.action-btn.primary{background:var(--cyan);color:#000;}
+.action-btn.primary:hover{background:#1da8be;}
+.action-btn.secondary{background:var(--s1);border:1px solid var(--b2);color:var(--muted);}
+.action-btn.secondary:hover{color:var(--text);border-color:var(--b1);}
+.action-btn:disabled{opacity:.35;cursor:not-allowed;}
+.count-badge{background:var(--s2);border:1px solid var(--b1);border-radius:6px;padding:10px 16px;font-size:12px;color:var(--muted);font-family:'IBM Plex Mono',monospace;}
+.count-badge span{color:var(--cyan);font-weight:500;}
+.progress-wrap{margin-bottom:1.25rem;display:none;}
+.progress-label{font-size:11px;color:var(--muted);margin-bottom:5px;font-family:'IBM Plex Mono',monospace;}
+.progress{background:var(--s2);border-radius:6px;overflow:hidden;height:5px;}
+.progress-bar{height:100%;background:var(--cyan);transition:width .15s;width:0%;}
+.img-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px;}
+.img-card{background:var(--s1);border:1px solid var(--b1);border-radius:10px;overflow:hidden;position:relative;}
+.img-card canvas{width:100%;height:140px;object-fit:cover;display:block;}
+.img-card-info{padding:7px 10px;display:flex;align-items:center;justify-content:space-between;}
+.img-name{font-size:10px;color:var(--muted);font-family:'IBM Plex Mono',monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:110px;}
+.dl-btn{padding:3px 8px;border-radius:5px;border:1px solid var(--b2);background:transparent;color:var(--cyan);font-size:10px;cursor:pointer;font-family:'IBM Plex Sans',sans-serif;transition:all .15s;white-space:nowrap;}
+.dl-btn:hover{background:rgba(36,188,212,.1);}
+.rm-btn{position:absolute;top:6px;right:6px;width:20px;height:20px;border-radius:50%;border:none;background:rgba(0,0,0,.6);color:#aaa;font-size:11px;cursor:pointer;display:flex;align-items:center;justify-content:center;line-height:1;transition:all .15s;}
+.rm-btn:hover{background:rgba(248,81,73,.85);color:#fff;}
+.empty{text-align:center;padding:3rem;color:var(--muted);font-size:13px;grid-column:1/-1;}
+.crop-section{background:var(--s1);border:1px solid var(--b1);border-radius:12px;padding:1.25rem 1.5rem;margin-bottom:1.5rem;}
+.crop-preview-wrap{position:relative;display:inline-block;cursor:crosshair;user-select:none;max-width:100%;overflow:hidden;border-radius:8px;border:1px solid var(--b2);}
+.crop-preview-wrap canvas{display:block;max-width:100%;max-height:400px;}
+.crop-overlay{position:absolute;top:0;left:0;pointer-events:none;}
+.crop-controls{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;}
+.crop-info{font-family:'IBM Plex Mono',monospace;font-size:11px;color:var(--muted);padding:6px 10px;background:var(--s2);border-radius:6px;border:1px solid var(--b2);}
+.crop-select-hint{font-size:12px;color:var(--muted);margin-bottom:10px;}
+.crop-select-hint strong{color:var(--cyan);}
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <h1>&#9632; BATCH IMAGE EDITOR</h1>
+    <p>Flip &amp; filter multiple images — downloads as a single ZIP file</p>
+  </div>
+
+  <div class="dropzone" id="dropzone" onclick="document.getElementById('file-input').click()">
+    <div class="dropzone-icon">🖼</div>
+    <p><strong>Click to upload</strong> or drag &amp; drop images here</p>
+    <p style="margin-top:6px;font-size:11px;color:#3a4a5a;">JPG, PNG, WEBP — unlimited files</p>
+  </div>
+  <input type="file" id="file-input" multiple accept="image/*"/>
+
+  <div class="controls">
+    <div class="controls-title">Filters — applied to all images</div>
+    <div class="ctrl-grid">
+      <div class="ctrl-group">
+        <label>Brightness <span id="v-brightness">100%</span></label>
+        <input type="range" id="brightness" min="0" max="200" value="100" step="1"/>
+      </div>
+      <div class="ctrl-group">
+        <label>Contrast <span id="v-contrast">100%</span></label>
+        <input type="range" id="contrast" min="0" max="200" value="100" step="1"/>
+      </div>
+      <div class="ctrl-group">
+        <label>Saturation <span id="v-saturation">100%</span></label>
+        <input type="range" id="saturation" min="0" max="200" value="100" step="1"/>
+      </div>
+      <div class="ctrl-group">
+        <label>Hue Rotate <span id="v-hue">0°</span></label>
+        <input type="range" id="hue" min="0" max="360" value="0" step="1"/>
+      </div>
+      <div class="ctrl-group">
+        <label>Blur <span id="v-blur">0px</span></label>
+        <input type="range" id="blur" min="0" max="10" value="0" step="0.1"/>
+      </div>
+      <div class="ctrl-group">
+        <label>Opacity <span id="v-opacity">100%</span></label>
+        <input type="range" id="opacity" min="0" max="100" value="100" step="1"/>
+      </div>
+    </div>
+    <div style="margin-top:1rem;">
+      <div class="controls-title" style="margin-bottom:.5rem;">Flip</div>
+      <div class="flip-row">
+        <button class="flip-btn" id="flip-h" onclick="toggleFlip('h')">↔ Flip Horizontal</button>
+        <button class="flip-btn" id="flip-v" onclick="toggleFlip('v')">↕ Flip Vertical</button>
+      </div>
+    </div>
+    <div style="margin-top:1rem;">
+      <div class="controls-title" style="margin-bottom:.5rem;">Rotation</div>
+      <div class="ctrl-group">
+        <label>Angle <span id="v-rotation">0°</span></label>
+        <input type="range" id="rotation" min="0" max="360" value="0" step="1"/>
+      </div>
+      <div class="flip-row" style="margin-top:8px;">
+        <button class="flip-btn" onclick="setRotation(90)">&#8635; 90°</button>
+        <button class="flip-btn" onclick="setRotation(180)">&#8635; 180°</button>
+        <button class="flip-btn" onclick="setRotation(270)">&#8635; 270°</button>
+      </div>
+    </div>
+    <button class="reset-btn" onclick="resetAll()">&#8634; Reset all</button>
+  </div>
+
+  <!-- CROP SECTION -->
+  <div class="crop-section" id="crop-section" style="display:none;">
+    <div class="controls-title" style="margin-bottom:.75rem;">Crop — drag to select area on any image</div>
+    <p class="crop-select-hint">Select an image below to crop, then <strong>drag</strong> to draw the crop area.</p>
+    <div style="display:flex;gap:10px;margin-bottom:10px;flex-wrap:wrap;align-items:center;">
+      <select id="crop-img-select" style="background:var(--s2);border:1px solid var(--b2);border-radius:6px;padding:6px 10px;font-size:12px;font-family:'IBM Plex Mono',monospace;color:var(--text);outline:none;cursor:pointer;"></select>
+      <span class="crop-info" id="crop-info">No selection</span>
+    </div>
+    <div class="crop-preview-wrap" id="crop-preview-wrap">
+      <canvas id="crop-canvas"></canvas>
+      <canvas class="crop-overlay" id="crop-overlay"></canvas>
+    </div>
+    <div class="crop-controls">
+      <button class="action-btn primary" onclick="applyCrop()" id="apply-crop-btn" disabled>✂ Apply Crop to This Image</button>
+      <button class="action-btn secondary" onclick="clearCropSelection()">Clear Selection</button>
+    </div>
+  </div>
+
+  <div class="actions">
+    <button class="action-btn primary" id="dl-all-btn" onclick="downloadZip()" disabled>⬇ Download All as ZIP</button>
+    <button class="action-btn secondary" id="open-crop-btn" onclick="openCropSection()" disabled>✂ Crop</button>
+    <button class="action-btn secondary" onclick="clearAll()">✕ Clear all</button>
+    <div class="count-badge">Images: <span id="img-count">0</span></div>
+  </div>
+
+  <div class="progress-wrap" id="progress-wrap">
+    <div class="progress-label" id="progress-label">Processing...</div>
+    <div class="progress"><div class="progress-bar" id="progress-bar"></div></div>
+  </div>
+
+  <div class="img-grid" id="img-grid">
+    <div class="empty" id="empty-msg">Upload images to get started</div>
+  </div>
+</div>
+
+<script>
+var images = [];
+var rotation = 0;
+var flipH = false, flipV = false;
+
+var sliders = {
+  brightness:{unit:'%'}, contrast:{unit:'%'}, saturation:{unit:'%'},
+  hue:{unit:'°'}, blur:{unit:'px'}, opacity:{unit:'%'},
+  rotation:{unit:'°'}
+};
+
+function setRotation(deg){
+  rotation = deg % 360;
+  document.getElementById('rotation').value = rotation;
+  document.getElementById('v-rotation').textContent = rotation + '°';
+  renderPreviews();
+}
+
+Object.keys(sliders).forEach(function(k){
+  sliders[k].el = document.getElementById(k);
+  sliders[k].el.addEventListener('input', function(){
+    document.getElementById('v-'+k).textContent = sliders[k].el.value + sliders[k].unit;
+    if(k==='rotation') rotation = parseFloat(sliders[k].el.value)||0;
+    renderPreviews();
+  });
+});
+
+var dz = document.getElementById('dropzone');
+dz.addEventListener('dragover',function(e){e.preventDefault();dz.classList.add('drag');});
+dz.addEventListener('dragleave',function(){dz.classList.remove('drag');});
+dz.addEventListener('drop',function(e){e.preventDefault();dz.classList.remove('drag');handleFiles(e.dataTransfer.files);});
+document.getElementById('file-input').addEventListener('change',function(){handleFiles(this.files);this.value='';});
+
+function handleFiles(files){
+  Array.from(files).forEach(function(file){
+    if(!file.type.startsWith('image/')) return;
+    var reader = new FileReader();
+    reader.onload = function(e){
+      var img = new Image();
+      img.onload = function(){
+        images.push({img:img, name:file.name});
+        renderPreviews();
+        updateCount();
+      };
+      img.src = e.target.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function getFilter(){
+  return [
+    'brightness('+sliders.brightness.el.value+'%)',
+    'contrast('+sliders.contrast.el.value+'%)',
+    'saturate('+sliders.saturation.el.value+'%)',
+    'hue-rotate('+sliders.hue.el.value+'deg)',
+    'blur('+sliders.blur.el.value+'px)',
+    'opacity('+sliders.opacity.el.value+'%)'
+  ].join(' ');
+}
+
+function drawToCanvas(imgObj, canvas){
+  var iw = imgObj.img.naturalWidth;
+  var ih = imgObj.img.naturalHeight;
+  var rad = rotation * Math.PI / 180;
+  var sin = Math.abs(Math.sin(rad));
+  var cos = Math.abs(Math.cos(rad));
+  var cw = Math.round(iw * cos + ih * sin);
+  var ch = Math.round(iw * sin + ih * cos);
+  canvas.width = cw;
+  canvas.height = ch;
+  var ctx = canvas.getContext('2d');
+  ctx.clearRect(0,0,cw,ch);
+  ctx.filter = getFilter();
+  ctx.save();
+  ctx.translate(cw/2, ch/2);
+  ctx.rotate(rad);
+  ctx.scale(flipH?-1:1, flipV?-1:1);
+  ctx.drawImage(imgObj.img, -iw/2, -ih/2, iw, ih);
+  ctx.restore();
+}
+
+function renderPreviews(){
+  var grid = document.getElementById('img-grid');
+  document.getElementById('empty-msg').style.display = images.length ? 'none' : 'block';
+
+  // sync card count
+  var cards = grid.querySelectorAll('.img-card');
+
+  images.forEach(function(imgObj, i){
+    var card;
+    if(cards[i]){
+      card = cards[i];
+    } else {
+      card = document.createElement('div');
+      card.className = 'img-card';
+      var canvas = document.createElement('canvas');
+      var info = document.createElement('div'); info.className='img-card-info';
+      var nameEl = document.createElement('div'); nameEl.className='img-name'; nameEl.title=imgObj.name; nameEl.textContent=imgObj.name;
+      var dlBtn = document.createElement('button'); dlBtn.className='dl-btn'; dlBtn.textContent='Save';
+      (function(idx){dlBtn.onclick=function(){downloadOne(idx);};})(i);
+      var rmBtn = document.createElement('button'); rmBtn.className='rm-btn'; rmBtn.innerHTML='&#x2715;';
+      (function(idx){rmBtn.onclick=function(e){e.stopPropagation();removeImage(idx);};})(i);
+      info.appendChild(nameEl); info.appendChild(dlBtn);
+      card.appendChild(canvas); card.appendChild(info); card.appendChild(rmBtn);
+      grid.appendChild(card);
+    }
+    drawToCanvas(imgObj, card.querySelector('canvas'));
+  });
+
+  // remove extras
+  var allCards = grid.querySelectorAll('.img-card');
+  for(var j=images.length; j<allCards.length; j++) grid.removeChild(allCards[j]);
+}
+
+function toggleFlip(dir){
+  if(dir==='h'){flipH=!flipH; document.getElementById('flip-h').classList.toggle('active',flipH);}
+  else{flipV=!flipV; document.getElementById('flip-v').classList.toggle('active',flipV);}
+  renderPreviews();
+}
+
+function resetAll(){
+  sliders.brightness.el.value=100; document.getElementById('v-brightness').textContent='100%';
+  sliders.contrast.el.value=100;   document.getElementById('v-contrast').textContent='100%';
+  sliders.saturation.el.value=100; document.getElementById('v-saturation').textContent='100%';
+  sliders.hue.el.value=0;          document.getElementById('v-hue').textContent='0°';
+  sliders.blur.el.value=0;         document.getElementById('v-blur').textContent='0px';
+  sliders.opacity.el.value=100;    document.getElementById('v-opacity').textContent='100%';
+  sliders.rotation.el.value=0;     document.getElementById('v-rotation').textContent='0°';
+  rotation=0;
+  flipH=false; flipV=false;
+  document.getElementById('flip-h').classList.remove('active');
+  document.getElementById('flip-v').classList.remove('active');
+  renderPreviews();
+}
+
+function removeImage(idx){
+  images.splice(idx,1);
+  var grid=document.getElementById('img-grid');
+  grid.querySelectorAll('.img-card').forEach(function(c){grid.removeChild(c);});
+  renderPreviews(); updateCount();
+}
+
+function clearAll(){
+  images=[];
+  var grid=document.getElementById('img-grid');
+  grid.querySelectorAll('.img-card').forEach(function(c){grid.removeChild(c);});
+  updateCount();
+  document.getElementById('empty-msg').style.display='block';
+}
+
+function updateCount(){
+  document.getElementById('img-count').textContent=images.length;
+  document.getElementById('dl-all-btn').disabled=images.length===0;
+  var cropBtn=document.getElementById('open-crop-btn'); if(cropBtn) cropBtn.disabled=images.length===0;
+  if(images.length===0){ document.getElementById('crop-section').style.display='none'; } else { populateCropSelect && images.length && document.getElementById('crop-section').style.display!='none' && populateCropSelect(); }
+}
+
+function getMime(name){
+  var ext=name.split('.').pop().toLowerCase();
+  return ext==='png'?'image/png':'image/jpeg';
+}
+
+function downloadOne(idx){
+  var imgObj=images[idx];
+  var canvas=document.createElement('canvas');
+  drawToCanvas(imgObj,canvas);
+  var a=document.createElement('a');
+  a.href=canvas.toDataURL(getMime(imgObj.name),0.95);
+  a.download='edited_'+imgObj.name;
+  a.click();
+}
+
+async function downloadZip(){
+  if(!images.length) return;
+  var pw=document.getElementById('progress-wrap');
+  var pb=document.getElementById('progress-bar');
+  var pl=document.getElementById('progress-label');
+  pw.style.display='block';
+  pb.style.width='0%';
+
+  var zip=new JSZip();
+  var folder=zip.folder('edited_images');
+
+  for(var i=0;i<images.length;i++){
+    pl.textContent='Processing '+(i+1)+' / '+images.length+' — '+images[i].name;
+    pb.style.width=((i+1)/images.length*80)+'%';
+    await new Promise(function(res){setTimeout(res,10);});
+
+    var imgObj=images[i];
+    var canvas=document.createElement('canvas');
+    drawToCanvas(imgObj,canvas);
+    var mime=getMime(imgObj.name);
+    var dataUrl=canvas.toDataURL(mime,0.95);
+    var base64=dataUrl.split(',')[1];
+    var ext=imgObj.name.split('.').pop().toLowerCase();
+    var outName='edited_'+imgObj.name.replace(/\.[^.]+$/,'')+'.'+ext;
+    folder.file(outName, base64, {base64:true});
+  }
+
+  pl.textContent='Zipping files...';
+  pb.style.width='90%';
+  await new Promise(function(res){setTimeout(res,50);});
+
+  var blob=await zip.generateAsync({type:'blob'});
+  pb.style.width='100%';
+  pl.textContent='Done! Downloading ZIP...';
+
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='edited_images.zip';
+  a.click();
+
+  setTimeout(function(){pw.style.display='none'; pb.style.width='0%';},1500);
+}
+</script>
+</body>
+</html>
